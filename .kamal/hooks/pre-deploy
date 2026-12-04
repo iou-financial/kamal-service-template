@@ -23,6 +23,25 @@ set -e
 # `set -e` means a failed migration aborts the deploy instead of shipping
 # code whose schema was never applied.
 
+# Fail the deploy if any secret came back empty. Kamal runs .kamal/fetch-secret
+# inside Ruby backticks and discards its exit status, so an expired SSO session
+# or a profile on the wrong account becomes an empty string that gets deployed
+# (nucleus crash-looped this way on 2026-09-17). Kamal passes every secret to
+# this hook, so check them here -- before migrations and before any container
+# boots. Console, shell and logs don't run this hook and need no AWS.
+secrets_file=".kamal/secrets${KAMAL_DESTINATION:+.$KAMAL_DESTINATION}"
+[ -f "$secrets_file" ] || { echo "pre-deploy: $secrets_file not found" >&2; exit 1; }
+missing=""
+for name in $(grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$secrets_file" | cut -d= -f1); do
+  eval "value=\${$name:-}"
+  [ -n "$value" ] || missing="$missing $name"
+done
+if [ -n "$missing" ]; then
+  echo "pre-deploy: could not fetch from AWS (AWS_PROFILE=${AWS_PROFILE:-unset}):$missing" >&2
+  echo "pre-deploy: run 'aws sso login' with the right profile, then retry." >&2
+  exit 1
+fi
+
 echo "Running database migrations (version ${KAMAL_VERSION})..."
 
 if [ -n "$KAMAL_DESTINATION" ]; then
